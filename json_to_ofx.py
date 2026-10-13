@@ -11,7 +11,8 @@ from argparse import ArgumentParser
 def generate_ofx(json_filepath, ofx_filepath):
     # Constants
     BANK = "FIRSTDIRECT"
-    BANK_AC = "12345678"
+    # BANK_AC = "12345678"
+    BANK_AC = "35351189"
 
     # Core OFX structural headers required by GnuCash
     ofx_header = f"""OFXHEADER:100
