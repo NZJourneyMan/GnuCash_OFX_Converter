@@ -12,6 +12,8 @@ Usage:
     paypal_csv_to_ofx.py input.csv output.ofx --max 20 --account-id PAYPAL-GBP
     paypal_csv_to_ofx.py input.csv output.ofx --net        # one line per sale, net of fees
     paypal_csv_to_ofx.py input.csv output.ofx --monthfirst # US style dates (MM/DD/YYYY)
+    paypal_csv_to_ofx.py input.csv output.ofx --exclude-type "Bank Deposit to PP Account"
+    paypal_csv_to_ofx.py input.csv output.ofx --no-exclude-types
 """
 
 import argparse
@@ -22,6 +24,8 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.sax.saxutils import escape
+
+DEFAULT_EXCLUDED_TYPES = ["General Credit Card Deposit"]
 
 DATE_FORMATS_DAYFIRST = ["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d", "%d-%m-%Y"]
 DATE_FORMATS_MONTHFIRST = ["%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"]
@@ -103,9 +107,11 @@ def ofx_text(s, limit=None):
     return escape(s)
 
 
-def read_transactions(path, monthfirst, include_all, use_net):
+def read_transactions(path, monthfirst, include_all, use_net, excluded_types):
     txns = []
     skipped = 0
+    excluded = 0
+    excluded_lower = {t.strip().lower() for t in excluded_types}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         if not reader.fieldnames:
@@ -118,6 +124,9 @@ def read_transactions(path, monthfirst, include_all, use_net):
 
         for lineno, row in enumerate(reader, start=2):
             if not any(row.values()):
+                continue
+            if get(row, "type").lower() in excluded_lower:
+                excluded += 1
                 continue
             status = get(row, "status")
             if not include_all and status and status.lower() != "completed":
@@ -156,6 +165,8 @@ def read_transactions(path, monthfirst, include_all, use_net):
                     txns.append(dict(when=when, amount=fee, id=f"{txn_id}-FEE",
                                      name="PayPal fee", memo=f"Fee for {name}",
                                      cur=currency, kind="SRVCHG"))
+    if excluded:
+        print(f"Excluded {excluded} row(s) by transaction type.")
     if skipped:
         print(f"Skipped {skipped} non-completed row(s) (use --include-all to keep).")
     txns.sort(key=lambda t: (t["when"], t["id"]))
@@ -219,6 +230,11 @@ def main():
                     help="Use net amount (no separate fee transactions)")
     ap.add_argument("--monthfirst", action="store_true",
                     help="Dates are MM/DD/YYYY (default is DD/MM/YYYY)")
+    ap.add_argument("--exclude-type", action="append", metavar="TYPE",
+                    help="Transaction type to leave out (repeatable; replaces the default "
+                         f"of {DEFAULT_EXCLUDED_TYPES[0]!r})")
+    ap.add_argument("--no-exclude-types", action="store_true",
+                    help="Don't exclude any transaction types")
     ap.add_argument("--include-all", action="store_true",
                     help="Include non-completed transactions")
     args = ap.parse_args()
@@ -226,7 +242,13 @@ def main():
     if args.max_per_file < 1:
         sys.exit("Error: --max must be at least 1")
 
-    txns = read_transactions(args.input, args.monthfirst, args.include_all, args.net)
+    if args.no_exclude_types:
+        excluded_types = []
+    else:
+        excluded_types = args.exclude_type or DEFAULT_EXCLUDED_TYPES
+
+    txns = read_transactions(args.input, args.monthfirst, args.include_all,
+                             args.net, excluded_types)
     if not txns:
         sys.exit("No transactions to write.")
 
