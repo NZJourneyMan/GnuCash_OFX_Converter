@@ -8,11 +8,13 @@ from datetime import datetime
 import xml.etree.ElementTree as ET
 from argparse import ArgumentParser
 
-def generate_ofx(json_filepath, ofx_filepath):
+def generate_ofx(json_filepath, ofx_filepath, account_type):
     # Constants
     BANK = "FIRSTDIRECT"
-    # BANK_AC = "12345678"
-    BANK_AC = "35351189"
+    # Account ID is the account type: "Current" or "Savings"
+    ACCT_ID = account_type
+    # OFX account type: Current -> CHECKING, Savings -> SAVINGS
+    ACCT_TYPE = {"Current": "CHECKING", "Savings": "SAVINGS"}[account_type]
 
     # Core OFX structural headers required by GnuCash
     ofx_header = f"""OFXHEADER:100
@@ -41,8 +43,8 @@ NEWFILEUID:NONE
 <CURDEF>GBP</CURDEF>
 <BANKACCTFROM>
 <BANKID>{BANK}</BANKID>
-<ACCTID>{BANK_AC}</ACCTID>
-<ACCTTYPE>CHECKING</ACCTTYPE>
+<ACCTID>{ACCT_ID}</ACCTID>
+<ACCTTYPE>{ACCT_TYPE}</ACCTTYPE>
 </BANKACCTFROM>
 <BANKTRANLIST>
 """
@@ -127,9 +129,12 @@ def main():
     parser = ArgumentParser()
     parser.add_argument("json_infile", help="Input JSON file")
     parser.add_argument("ofx_outfile", help="Output OFX file")
+    parser.add_argument("account_type", type=str.capitalize,
+                        choices=["Current", "Savings"],
+                        help="Account type: Current or Savings (case-insensitive)")
     args = parser.parse_args()
     # Execute the transformation
-    generate_ofx(args.json_infile, args.ofx_outfile)
+    generate_ofx(args.json_infile, args.ofx_outfile, args.account_type)
     return 0
 
 
