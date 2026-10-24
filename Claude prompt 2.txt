@@ -1,0 +1,16 @@
+PayPal fees: This sounds good
+
+PayPal exclusions: “General Credit Card Deposit” needs to be included
+
+First Direct dates: Good that ISO dates are accepted.
+
+First Direct IDs: Good spot of identical, but not duplicated traansactions. I guess there is only a date, but no time.
+
+First Direct names: "the OFX name is cut to 32 characters". Please explain what this is about
+
+Amex: "A statement with no transactions can’t be assigned a month, so it’s an error". Please explain.
+
+Amex FITIDs: "A row with a blank reference gets a hash-based ID". Is this belts and braces programming, or is this a known issue?
+
+Archiving: "moving inputs to processed/ stops stale activity.csv files being mistaken for new ones next month. Set archive_processed_inputs to false if you’d rather manage that yourself". Archived activity.csv files should probably be renamed so they are not over written when moved to the archive directory.
+

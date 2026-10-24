@@ -1,0 +1,54 @@
+Please combine the three attached utilities for creating OFX files for GnuCash:
+
+AMEX_csv_to_ofx.py
+FirstDirect_json_to_ofx.py
+PayPal_csv_to_ofx.py
+
+Please write a single utility that does the following:
+
+o Reads a state data file to discover what transactions have already been processed for AMEX, PayPal and First Direct (Current and Savings)
+o Ask the user to download transactions for each of the accounts between the last date and today. 
+  o For AMEX a month will need to be requested as Amex transactions come from the monthly statements. Each month runs from the 25th to
+    the 24th of the month. The Amex transactions are named after the month of the closing date. The user should be prompted to download statements by month, in CSV format, and tick the include extra details box. 
+  o For First Direct a date range will be required. User should download in JSON. 
+  o For PayPal the user should request CSV and only "Balance Affecting" transactions. 
+
+o Check all the expected input files exist and are consistent.
+
+o Process the input files, and create out put files. Output should be a set of GnuCash ofx files for each input file. Each outfile should only have a maximum number of transactions as defined by the config file. Each set of output files should have their own numbering system, and be named according to what sort of input file they came from.
+
+o The utility should use a json config file.
+  o That should contain the account ID's for each of the input file types.   
+  o Number of transactions per output file
+  
+o The input file types and format are:
+    o Mark's First Direct Current account in JSON. File name format is DDMMYYY_1170.json
+	o Mark's First Direct Savings account in JSON. The file name format is DDMMYYY_1189.json
+	o PayPal in CSV. Output file is called "Download.CSV".
+	o AMEX in CSV. Output file is called "activity.csv". If multiple months are required then subsequent file will be renamed using the standard Windows naming convention for duplicate file, for example a second file would be called "activity (1).csv".
+
+o The utility should figure out what file it is dealing with from the file name and file name format
+
+o The utility should check to see if the files contain the expected data
+
+o Currency of the input files is always GBP.
+
+o Dates in the input file are UK format DD/MM/YYYY
+
+With regard to each of the attached utility files, in particular the command line arguments:
+
+FirstDirect_json_to_ofx.py:
+o The current/savings switch should be auto calculated from the file name.
+
+AMEX_csv_to_ofx.py
+o Account ID should come from the config file.
+o No need to identify the Currency as it is GBP.
+
+PayPal_csv_to_ofx.py:
+o Bank and Account ID comes from the config file
+o UK dates
+o Include all transactions, including non completed transactions
+o Any transaction fees should be included in the transaction
+
+
+	
