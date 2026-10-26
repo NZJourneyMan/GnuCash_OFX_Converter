@@ -21,7 +21,7 @@ FIRST-TIME SETUP
    history, so it needs a starting point:
      - If start_date is set in the config (e.g. 01/11/2025) it uses that for
        every account. For Amex the first statement requested is the one that
-       contains the start date (statements run 25th to 24th), so it may include
+       contains the start date (statements run from about the 24th to the 23rd/24th), so it may include
        a few days before the start date.
      - If start_date is blank it asks for each account instead: for First
        Direct and PayPal, the date of the last transaction already imported into
@@ -85,9 +85,10 @@ REGULAR WORKFLOW (e.g. once a month)
 1. Run:   python gnucash_ofx_converter.py
 2. Read the "Downloads needed" list it prints. It covers each account, from the
    last processed point up to today:
-     AMEX          One CSV per monthly statement (statements run 25th to 24th and
-                   are named after the month they close in). Tick "include extra
-                   details". Saved as activity.csv, activity (1).csv, ...
+     AMEX          One CSV per monthly statement. Statements run from about the
+                   24th to the 23rd, though some end on the 24th, so the exact dates
+                   vary; each is named after the month it closes in. Tick "include
+                   extra details". Saved as activity.csv, activity (1).csv, ...
      PAYPAL        CSV, "Balance Affecting" transactions only. Saved as Download.CSV
      FIRST DIRECT  JSON for each account, for the date range shown. Saved as
                    DDMMYYYY_1170.json (Current) and DDMMYYYY_1189.json (Savings)
@@ -108,7 +109,7 @@ REGULAR WORKFLOW (e.g. once a month)
 Re-importing overlapping data is safe: every transaction has a stable ID, so
 GnuCash recognises ones it has already seen.
 
-Use --dry-run to run all the checks without writing anything or changing the state.
+Use --dry-run (or -n) to run all the checks without writing anything or changing the state.
 
 =====================================================================
 FILES AND WHAT THEY CONTAIN
@@ -131,7 +132,7 @@ Options
 -------
   --config FILE         Use a different config file
   --input-dir DIR       Override input_dir from the config for this run
-  --dry-run             Check inputs, write nothing
+  -n, --dry-run         Check inputs, write nothing
   --today DD/MM/YYYY    Pretend today is this date (for testing)
 """
 
@@ -227,7 +228,7 @@ archive_processed_inputs: true
 # Where to start the first time an account is processed (no history in the state file yet).
 # Format DD/MM/YYYY, e.g. 01/11/2025. Leave blank to be asked for each account instead.
 # For Amex the first statement requested is the one containing this date (statements run
-# 25th to 24th), so it can include a few days before the start date.
+# from about the 24th to the 23rd/24th), so it can include a few days before the start date.
 start_date:
 
 # IDs are written into the OFX files and used by GnuCash to match each import to an account.
@@ -432,13 +433,32 @@ AMEX_REQUIRED = ["Date", "Description", "Card Member", "Account #", "Amount",
 
 
 def closing_month(d: date) -> str:
-    """Amex statements run 25th..24th and are named after the closing month ('YYYY-MM')."""
+    """Closing month ('YYYY-MM') of the statement a date most likely falls in.
+
+    Amex statements run from about the 24th to the 23rd, but some end on the 24th, so the
+    24th can belong to either neighbouring statement. This treats the 24th as the end of the
+    statement closing that month (the earlier one), which is the safe choice for choosing where
+    to start downloading. For identifying a downloaded file use statement_candidates() instead.
+    """
     y, m = d.year, d.month
     if d.day >= 25:
         m += 1
         if m == 13:
             y, m = y + 1, 1
     return f"{y:04d}-{m:02d}"
+
+
+def statement_candidates(d: date) -> set[str]:
+    """Every statement (closing month) a transaction on this date could belong to.
+
+    1st-23rd: that month's statement. 25th-end: next month's. The 24th is ambiguous, because
+    Amex sometimes ends a statement on the 24th and sometimes starts the next one then.
+    """
+    this = f"{d.year:04d}-{d.month:02d}"
+    if d.day <= 23:
+        return {this}
+    nxt = next_month(this)
+    return {this, nxt} if d.day == 24 else {nxt}
 
 
 def next_month(ym: str) -> str:
@@ -456,10 +476,11 @@ def previous_month(ym: str) -> str:
 
 
 def period_range(ym: str) -> tuple[date, date]:
-    """(first day, last day) of the statement closing in month ym."""
+    """Approximate (first day, last day) of the statement closing in month ym, for display only.
+    Real statements start on the 24th (sometimes the 25th) and end on the 23rd (sometimes the 24th)."""
     y, m = int(ym[:4]), int(ym[5:])
     py, pm = (y, m - 1) if m > 1 else (y - 1, 12)
-    return date(py, pm, 25), date(y, m, 24)
+    return date(py, pm, 24), date(y, m, 24)
 
 
 def month_label(ym: str) -> str:
@@ -467,7 +488,7 @@ def month_label(ym: str) -> str:
 
 
 def latest_closed_statement(today: date) -> str:
-    """Statements close on the 24th; treat one as available from the 25th."""
+    """Statements close on the 23rd or 24th; treat one as available from the 25th."""
     y, m = today.year, today.month
     if today.day < 25:
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
@@ -484,7 +505,8 @@ class AmexFile:
 def read_amex(path: Path) -> AmexFile:
     label = f"Amex {path.name}"
     txns: list[Txn] = []
-    periods: set[str] = set()
+    candidates: set[str] | None = None  # statements consistent with every transaction date so far
+    dates: list[date] = []
     seen_ids: dict[str, int] = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
@@ -501,7 +523,9 @@ def read_amex(path: Path) -> AmexFile:
                 amex_amount = parse_amount(g("Amount"))
             except ValueError as e:
                 raise InputError(f"{label}, data row {rownum}: {e}")
-            periods.add(closing_month(when))
+            cand = statement_candidates(when.date())
+            candidates = cand if candidates is None else candidates & cand
+            dates.append(when.date())
             amount = -amex_amount  # Amex purchases are positive; GnuCash liability wants them negative
             if amount == 0:
                 continue
@@ -516,13 +540,17 @@ def read_amex(path: Path) -> AmexFile:
             fitid = ref if n == 0 else f"{ref}-{n + 1}"
             memo = " | ".join(p for p in (desc, member, category) if p)
             txns.append(Txn(when.replace(hour=12), amount, fitid, desc, memo))
-    if not periods:
+    if candidates is None:
         raise InputError(f"{label}: no transactions found, so the statement month can't be determined.")
-    if len(periods) > 1:
-        raise InputError(f"{label}: contains transactions from more than one statement period "
-                         f"({', '.join(sorted(periods))}). Download one statement month per file.")
+    if not candidates:
+        raise InputError(f"{label}: transaction dates ({fmt_date(min(dates))} to {fmt_date(max(dates))}) span "
+                         "more than one statement. Download one statement month per file.")
+    if len(candidates) > 1:
+        raise InputError(f"{label}: every transaction is dated the 24th, so the statement month can't be "
+                         "determined.")
+    period = next(iter(candidates))
     txns.sort(key=lambda t: t.when)
-    return AmexFile(path, periods.pop(), txns)
+    return AmexFile(path, period, txns)
 
 
 # --------------------------------------------------------------------------- #
@@ -873,7 +901,7 @@ def print_instructions(needs: dict[str, Need], cfg: Config, input_dir: Path) -> 
             print("AMEX - download each monthly statement as CSV and tick 'include extra details':")
             for ym in need.months:
                 first, last = period_range(ym)
-                print(f"   {month_label(ym)} statement  ({fmt_date(first)} to {fmt_date(last)})")
+                print(f"   {month_label(ym)} statement  (about {fmt_date(first)} to {fmt_date(last)})")
             print("   Saved files should be named activity.csv, activity (1).csv, ... (any order).\n")
         elif key == PAYPAL:
             print(f"PAYPAL - download CSV, 'Balance Affecting' transactions only, "
@@ -1067,7 +1095,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help=f"Config file (default: {CONFIG_NAME} beside this script; created if missing)")
     ap.add_argument("--input-dir", help="Override the input folder from the config")
-    ap.add_argument("--dry-run", "-n", action="store_true", help="Check the inputs but write nothing")
+    ap.add_argument("-n", "--dry-run", action="store_true", help="Check the inputs but write nothing")
     ap.add_argument("--today", metavar="DD/MM/YYYY", help="Pretend today is this date (for testing)")
     args = ap.parse_args()
     try:
