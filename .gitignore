@@ -1,2 +1,8 @@
 /venv
 /samples
+/gnucash_ofx_state.json
+/bank_downloads/
+/gnucash_ofx_config.yaml
+/gnucash_ofx_converter.py.sav
+/ofx_output/
+/ofx_manual/
