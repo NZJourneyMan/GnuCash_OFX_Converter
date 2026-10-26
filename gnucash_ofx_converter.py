@@ -17,11 +17,17 @@ FIRST-TIME SETUP
    in the same folder as the script, then stops. (Use --config to keep it elsewhere.)
 3. Edit the config file (see CONFIG FILE below). At minimum set input_dir to
    the folder your browser downloads into, and check the account IDs.
-4. Run the script again. For each account with no history, it asks where to
-   start: for First Direct and PayPal, the date of the last transaction you
-   have already imported into GnuCash (DD/MM/YYYY); for Amex, the closing
-   month of the last statement already imported (MM/YYYY). Press Enter to
-   skip an account. Your answers are saved in the state file.
+4. Run the script again. The first time an account is processed there is no
+   history, so it needs a starting point:
+     - If start_date is set in the config (e.g. 01/11/2025) it uses that for
+       every account. For Amex the first statement requested is the one that
+       contains the start date (statements run 25th to 24th), so it may include
+       a few days before the start date.
+     - If start_date is blank it asks for each account instead: for First
+       Direct and PayPal, the date of the last transaction already imported into
+       GnuCash (DD/MM/YYYY); for Amex, the closing month of the last statement
+       already imported (MM/YYYY). Press Enter to skip an account.
+   The starting point is then saved in the state file.
 
 =====================================================================================================================================
 CONFIG FILE (gnucash_ofx_config.yaml)
@@ -36,6 +42,9 @@ relative to the folder holding the config file.
   state_file                  Where progress is remembered (default "gnucash_ofx_state.json").
   archive_processed_inputs    true: move processed downloads into input_dir/processed/
                               after a successful run. false: leave them where they are.
+  start_date                  Where to start the first time an account is processed, as
+                              DD/MM/YYYY (e.g. 01/11/2025). Blank: ask instead. Only used for
+                              accounts with no history in the state file.
   accounts                    One block per account, with these keys:
       amex                    account_id
       paypal                  bank_id, account_id, exclude_types
@@ -59,6 +68,7 @@ An old JSON config still loads, because JSON is valid YAML.
 Example (only the settings you want to change are needed):
 
   transactions_per_file: 20
+  start_date: 01/11/2025
   input_dir: C:/Users/mark/Downloads
   output_dir: C:/Users/mark/Documents/ofx
   accounts:
@@ -177,6 +187,7 @@ DEFAULT_CONFIG: Config = {
     "output_dir": "ofx_output",
     "state_file": "gnucash_ofx_state.json",
     "archive_processed_inputs": True,
+    "start_date": None,
     "accounts": {
         AMEX: {"account_id": "AMEX"},
         PAYPAL: {
@@ -212,6 +223,12 @@ state_file: gnucash_ofx_state.json
 
 # true: move processed downloads to <input_dir>/processed/ after a successful run.
 archive_processed_inputs: true
+
+# Where to start the first time an account is processed (no history in the state file yet).
+# Format DD/MM/YYYY, e.g. 01/11/2025. Leave blank to be asked for each account instead.
+# For Amex the first statement requested is the one containing this date (statements run
+# 25th to 24th), so it can include a few days before the start date.
+start_date:
 
 # IDs are written into the OFX files and used by GnuCash to match each import to an account.
 # Don't change them once you have imported, or GnuCash will see a new account.
@@ -266,6 +283,20 @@ def load_config(path: Path) -> Config:
                 cfg["accounts"][acct].update(cast("dict[str, Any]", vals))
         else:
             cfg[k] = v
+    sd: Any = cfg.get("start_date")
+    if sd is None or sd == "":
+        cfg["start_date"] = None
+    elif isinstance(sd, datetime):  # check before date: datetime is a subclass of date
+        cfg["start_date"] = sd.date()
+    elif isinstance(sd, date):
+        cfg["start_date"] = sd
+    elif isinstance(sd, str):
+        try:
+            cfg["start_date"] = parse_uk_date(sd, allow_iso=True).date()
+        except ValueError as e:
+            raise InputError(f"Config: start_date: {e}")
+    else:
+        raise InputError("Config: start_date must be a date such as 01/11/2025")
     n: Any = cfg["transactions_per_file"]
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
         raise InputError("Config: transactions_per_file must be a whole number of at least 1")
@@ -415,6 +446,12 @@ def next_month(ym: str) -> str:
     m += 1
     if m == 13:
         y, m = y + 1, 1
+    return f"{y:04d}-{m:02d}"
+
+
+def previous_month(ym: str) -> str:
+    y, m = int(ym[:4]), int(ym[5:])
+    y, m = (y, m - 1) if m > 1 else (y - 1, 12)
     return f"{y:04d}-{m:02d}"
 
 
@@ -792,12 +829,20 @@ class Parsed:
     period: str | None = None  # Amex statement month
 
 
-def build_needs(state: State, today: date) -> dict[str, Need]:
+def build_needs(state: State, today: date, start_date: date | None) -> dict[str, Need]:
     """Work out what to download for each account that is due."""
     needs: dict[str, Need] = {}
     for key in ALL_ACCOUNTS:
-        st = state.get(key)
-        if st is None:
+        st: dict[str, Any] | None = state.get(key)
+        if st is None and start_date is not None:
+            # First time for this account: start from the date given in the config.
+            print(f"{LABEL[key]}: no history yet, starting from {fmt_date(start_date)} (config start_date).")
+            if key == AMEX:  # first statement wanted = the one containing start_date
+                st = {"last_statement": previous_month(closing_month(start_date)), "next_output_number": 1}
+            else:
+                st = {"last_date": start_date.isoformat(), "ids_on_last_date": [], "next_output_number": 1}
+            state[key] = st
+        elif st is None:
             st = ask_baseline(key)
             if st is None:
                 continue
@@ -904,7 +949,8 @@ def process(args: argparse.Namespace) -> int:
     today = parse_uk_date(today_arg).date() if today_arg else date.today()
 
     state = load_state(state_path)
-    needs = build_needs(state, today)
+    start_date: date | None = cfg["start_date"]
+    needs = build_needs(state, today, start_date)
     if not dry_run:
         save_state(state_path, state)  # keeps any baselines just entered
     print_instructions(needs, cfg, input_dir)
@@ -1021,7 +1067,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help=f"Config file (default: {CONFIG_NAME} beside this script; created if missing)")
     ap.add_argument("--input-dir", help="Override the input folder from the config")
-    ap.add_argument("--dry-run", action="store_true", help="Check the inputs but write nothing")
+    ap.add_argument("--dry-run", "-n", action="store_true", help="Check the inputs but write nothing")
     ap.add_argument("--today", metavar="DD/MM/YYYY", help="Pretend today is this date (for testing)")
     args = ap.parse_args()
     try:
