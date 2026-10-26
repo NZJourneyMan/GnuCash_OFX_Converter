@@ -103,8 +103,10 @@ REGULAR WORKFLOW (e.g. once a month)
 5. On success it writes the OFX files to output_dir, saves the state file, and
    (if archive_processed_inputs is true) moves the downloads to input_dir/processed/.
 6. In GnuCash use File > Import > Import OFX/QFX and import the files in
-   number order. Each input file has its own numbered set, e.g. amex_001.ofx,
+   number order. Each account has its own numbered set, e.g. amex_001.ofx,
    paypal_001.ofx, firstdirect_current_001.ofx. Numbering carries on from run to run.
+   If several Amex statements are processed together, they are combined into one
+   list first, so every Amex file is full (transactions_per_file) except the last.
 
 Re-importing overlapping data is safe: every transaction has a stable ID, so
 GnuCash recognises ones it has already seen.
@@ -1010,18 +1012,24 @@ def process(args: argparse.Namespace) -> int:
             return 1
 
     # Work out every output file first, so a clash is caught before anything is written.
-    writes: list[tuple[str, Path, list[tuple[Path, list[Txn]]]]] = []
+    writes: list[tuple[str, str, list[tuple[Path, list[Txn]]]]] = []  # (account, source label, files)
     new_state: State = json.loads(json.dumps(state))
     for key, items in results.items():
         st: dict[str, Any] = new_state[key]
         number = int(st.get("next_output_number", 1))
-        last_date = date.fromisoformat(st["last_date"]) if "last_date" in st else None
-        seen_ids = set(cast("list[str]", st.get("ids_on_last_date", [])))
-        for item in items:
-            txns = item.txns
-            if item.period is not None:  # Amex
-                st["last_statement"] = max(str(st["last_statement"]), item.period)
-            else:
+        # Each group is written as one numbered set of files: (source label, transactions).
+        groups: list[tuple[str, list[Txn]]] = []
+        if key == AMEX:
+            # Combine every statement first, so only the last file is short of a full set.
+            periods = [i.period for i in items if i.period is not None]
+            st["last_statement"] = max([str(st["last_statement"])] + periods)
+            merged = sorted((t for i in items for t in i.txns), key=lambda t: t.when)  # stable
+            groups.append((", ".join(i.path.name for i in items), merged))
+        else:
+            last_date = date.fromisoformat(st["last_date"]) if "last_date" in st else None
+            seen_ids = set(cast("list[str]", st.get("ids_on_last_date", [])))
+            for item in items:
+                txns = item.txns
                 fresh = [t for t in txns if not (t.when.date() == last_date and t.fitid in seen_ids)]
                 if len(fresh) != len(txns):
                     print(f"{item.path.name}: {len(txns) - len(fresh)} transaction(s) "
@@ -1034,12 +1042,13 @@ def process(args: argparse.Namespace) -> int:
                         st["ids_on_last_date"] = sorted(newest_ids)
                     elif newest == last_date:
                         st["ids_on_last_date"] = sorted(seen_ids | newest_ids)
-                txns = fresh
+                groups.append((item.path.name, fresh))
+        for label, txns in groups:
             if not txns:
-                print(f"{item.path.name}: no new transactions - no OFX written.")
+                print(f"{label}: no new transactions - no OFX written.")
                 continue
             plan, number = plan_output(key, txns, cfg, out_dir, number)
-            writes.append((key, item.path, plan))
+            writes.append((key, label, plan))
         st["next_output_number"] = number
 
     clashes = [p for _, _, plan in writes for p, _ in plan if p.exists()]
@@ -1056,14 +1065,14 @@ def process(args: argparse.Namespace) -> int:
     else:
         out_dir.mkdir(parents=True, exist_ok=True)
     total_files = 0
-    for key, path, plan in writes:
+    for key, label, plan in writes:
         names: list[str] = []
         for p, chunk in plan:
             if not dry_run:
                 p.write_text(render_for(key, chunk, cfg), encoding="cp1252", errors="replace", newline="\n")
             names.append(f"{p.name} ({len(chunk)})")
             total_files += 1
-        print(f"  {path.name} -> {', '.join(names)}")
+        print(f"  {label} -> {', '.join(names)}")
 
     if dry_run:
         return 0
